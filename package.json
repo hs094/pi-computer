@@ -1,6 +1,6 @@
 {
   "name": "pi-computer",
-  "version": "0.3.0",
+  "version": "0.0.1",
   "type": "module",
   "license": "MIT",
   "keywords": ["pi-package", "computer-use", "browser-testing"],

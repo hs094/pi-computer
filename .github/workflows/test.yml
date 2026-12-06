@@ -9,4 +9,3 @@ jobs:
         with:
           node-version: 22
       - run: npm test
-      - run: python3 -m py_compile guest/worker.py

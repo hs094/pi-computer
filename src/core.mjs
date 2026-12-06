@@ -1,14 +1,89 @@
-import {spawn} from 'node:child_process';
-import {randomUUID,createHash} from 'node:crypto';
-import {mkdir,writeFile,readFile} from 'node:fs/promises';
-import {join} from 'node:path';
-export function run(cmd,args,{input,timeout=120000,signal}={}) {return new Promise((resolve,reject)=>{const p=spawn(cmd,args,{stdio:['pipe','pipe','pipe'],signal});let out=[],err=[],size=0;const timer=setTimeout(()=>p.kill('SIGKILL'),timeout);p.stdout.on('data',b=>{size+=b.length;if(size>128*1024*1024)p.kill('SIGKILL');else out.push(b)});p.stderr.on('data',b=>{if(err.length<100)err.push(b)});p.stdin.on('error',()=>{});p.on('error',e=>{clearTimeout(timer);reject(e)});p.on('close',c=>{clearTimeout(timer);c===0?resolve(Buffer.concat(out)):reject(new Error(cmd+' failed ('+c+'): '+Buffer.concat(err).toString().slice(-2000)))});p.stdin.end(input);});}
-export function validate(a){if(!a||typeof a!=='object')throw Error('Invalid action');const point=()=>{if(!Number.isInteger(a.x)||!Number.isInteger(a.y)||a.x<0||a.x>=1280||a.y<0||a.y>=720)throw Error('Coordinates outside 1280x720')};switch(a.type){case 'screenshot':break;case 'move':case 'click':case 'double_click':point();break;case 'type':if(typeof a.text!=='string'||a.text.length>4000||a.text.includes('\0'))throw Error('Invalid text');break;case 'key':if(typeof a.key!=='string'||! /^[A-Za-z0-9_+\-]{1,80}$/.test(a.key)||a.key.startsWith('-'))throw Error('Invalid key');break;case 'scroll':if(!Number.isInteger(a.amount)||Math.abs(a.amount)>20||!a.amount)throw Error('Invalid scroll');break;case 'wait':if(!Number.isInteger(a.ms)||a.ms<0||a.ms>10000)throw Error('Invalid wait');break;default:throw Error('Unknown action')}return a;}
-export class SmolProvider {
- constructor(name,exec=run,{image=process.env.PI_COMPUTER_IMAGE||'debian:bookworm-slim',packed=process.env.PI_COMPUTER_PACK}={}){if(!/^pic-[a-f0-9-]+$/.test(name))throw Error('Invalid VM name');this.name=name;this.exec=exec;this.image=image;this.packed=packed;}
- command(op,args=[],opts){return this.exec('smolvm',['machine',op,'--name',this.name,...args],opts);}
- async start(){await this.command('create',[...(this.packed?['--from',this.packed]:['--image',this.image]),'--net','--cpus','2','--mem','2048'],{timeout:900000});await this.command('start',[],{timeout:900000});}
- async guest(args,opts={}){const {input,...rest}=opts;const command=input===undefined?args:['bash','-o','pipefail','-c','printf %s "$1" | base64 -d | "${@:2}"','bash',Buffer.from(input).toString('base64'),...args];const out=await this.command('exec',['--','bash','-o','pipefail','-c','"$@" | base64 -w0','bash',...command],rest);return Buffer.from(out.toString().trim(),'base64');}
- async stop(){try{await this.command('stop')}finally{await this.command('delete',['-f'])}}
+import {createHash, randomUUID} from 'node:crypto';
+import {access, mkdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {constants} from 'node:fs';
+import {homedir, tmpdir} from 'node:os';
+import {join, resolve} from 'node:path';
+
+export const BROWSE_MCP_SERVER = 'pi-computer-browse';
+export const BROWSE_EXECUTE_TOOL = 'mcp__pi_computer_browse__execute';
+const SAFE_TOOL = new Set(['recording', 'status', 'tabs', 'navigate', 'snapshot', 'click', 'fill', 'type', 'press', 'select', 'hover', 'drag', 'scroll', 'wait_for', 'screenshot', 'screenshot_diff', 'network', 'console', 'handoff', 'demonstrate']);
+
+export async function findBrowseBinary(env = process.env, home = homedir()) {
+  const configured = env.PI_COMPUTER_BROWSE_BIN || env.BROWSE_BIN;
+  const candidates = configured ? [configured] : [join(home, '.local', 'bin', 'browse'), '/opt/homebrew/bin/browse', '/usr/local/bin/browse'];
+  for (const candidate of candidates) {
+    try { await access(candidate, constants.X_OK); return resolve(candidate); } catch {}
+  }
+  if (!configured && env.PATH) {
+    for (const directory of env.PATH.split(':')) {
+      const candidate = join(directory, 'browse');
+      try { await access(candidate, constants.X_OK); return candidate; } catch {}
+    }
+  }
+  return undefined;
 }
-export class Session {constructor(root,providerFactory=n=>new SmolProvider(n),hostExec=run){this.hostExec=hostExec;this.id='pic-'+randomUUID();this.dir=join(root,this.id);this.vm=providerFactory(this.id);this.actions=[];this.recording=false;this.ready=false;} async start(script,worker){await mkdir(this.dir,{recursive:true,mode:0o700});try{await this.vm.start();await this.vm.guest(['bash','-s'],{input:script,timeout:900000});await this.vm.guest(['tee','/tmp/pi-computer-worker.py'],{input:worker});this.ready=true;}catch(error){try{await this.vm.stop();}catch{}throw error;}} async action(a){if(!this.ready)throw Error('Start sandbox first');validate(a);const b=await this.vm.guest(['python3','/tmp/pi-computer-worker.py'],{input:JSON.stringify(a)});this.actions.push({type:a.type,at:new Date().toISOString(),...(a.x!==undefined?{x:a.x,y:a.y}:{})});return b;} async record(start){if(!this.ready)throw Error('Start sandbox first');if(start===this.recording)throw Error('Invalid recording state');const b=await this.vm.guest(['python3','/tmp/pi-computer-worker.py'],{input:JSON.stringify({type:start?'record_start':'record_stop'}),timeout:180000});this.recording=start;if(!start){await writeFile(join(this.dir,'raw.mp4'),b,{mode:0o600});await this.hostExec('ffmpeg',['-y','-i',join(this.dir,'raw.mp4'),'-vf','scale=1280:720,setsar=1','-c:v','libx264','-preset','fast','-crf','20','-pix_fmt','yuv420p','-movflags','+faststart',join(this.dir,'demo.mp4')],{timeout:180000});await this.manifest();}return this.dir;} async manifest(){const b=await readFile(join(this.dir,'demo.mp4'));await writeFile(join(this.dir,'manifest.json'),JSON.stringify({session:this.id,sha256:createHash('sha256').update(b).digest('hex'),actions:this.actions,verification:'visual evidence only; no assertions executed'},null,2),{mode:0o600});} async stop(){if(this.recording)await this.record(false);await this.vm.stop();this.ready=false;}}
+
+export function makeBrowseCode(tool, args) {
+  if (!SAFE_TOOL.has(tool)) throw new Error('Unsupported Browse operation');
+  return `return await browse.${tool}(${JSON.stringify(args)});`;
+}
+
+export class RecordingSession {
+  constructor(root, invoke, {id = 'pic-' + randomUUID(), now = () => new Date()} = {}) {
+    this.id = id;
+    this.dir = join(root, id);
+    this.outputPath = join(this.dir, 'demo.mp4');
+    this.tempDir = join(tmpdir(), 'pi-computer-' + this.id);
+    this.invoke = invoke;
+    this.now = now;
+    this.startedAt = undefined;
+    this.state = 'idle';
+  }
+
+  async start(tab) {
+    if (!(typeof tab === 'string' && tab.trim()) && !Number.isSafeInteger(tab)) throw new Error('Browse tab id is required');
+    if (this.state !== 'idle') throw new Error('Recording already started');
+    try {
+      await mkdir(this.dir, {recursive: true, mode: 0o700});
+      await mkdir(this.tempDir, {recursive: true, mode: 0o700});
+      await this.invoke('recording', {action: 'start', tab, path: join(this.tempDir, 'demo.mp4'), frameRate: 30, maxDurationMs: 300000});
+      this.tab = tab;
+      this.startedAt = this.now().toISOString();
+      this.state = 'recording';
+      return {session: this.id, outputPath: this.outputPath, startedAt: this.startedAt};
+    } catch (error) {
+      await Promise.all([rm(this.dir, {recursive: true, force: true}), rm(this.tempDir, {recursive: true, force: true})]);
+      throw error;
+    }
+  }
+
+  async status() {
+    if (this.state !== 'recording') throw new Error('No active recording');
+    return this.invoke('recording', {action: 'status', tab: this.tab});
+  }
+
+  async stop() {
+    if (this.state !== 'recording') throw new Error('No active recording');
+    await this.invoke('recording', {action: 'stop', tab: this.tab});
+    const video = await readFile(join(this.tempDir, 'demo.mp4'));
+    if (video.length < 12 || video.subarray(4, 8).toString() !== 'ftyp') {
+      throw new Error('Browse did not produce a valid MP4 at ' + this.outputPath);
+    }
+    const endedAt = this.now().toISOString();
+    await writeFile(this.outputPath, video, {mode: 0o600});
+    const manifestPath = join(this.dir, 'manifest.json');
+    const manifest = {
+      session: this.id,
+      startedAt: this.startedAt,
+      endedAt,
+      video: 'demo.mp4',
+      bytes: video.length,
+      sha256: createHash('sha256').update(video).digest('hex'),
+      verification: 'MP4 container signature and file hash verified; review the recording to assess feature behavior.',
+    };
+    await writeFile(manifestPath, JSON.stringify(manifest, null, 2), {mode: 0o600});
+    await rm(this.tempDir, {recursive: true, force: true});
+    this.state = 'stopped';
+    return {session: this.id, outputPath: this.outputPath, manifestPath, bytes: video.length, sha256: manifest.sha256};
+  }
+}

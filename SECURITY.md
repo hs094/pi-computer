@@ -1,2 +1,7 @@
 # Security
-Experimental software; no security audit. The extension runs with Pi's host permissions. Guest isolation does not constrain Pi's built-in shell. Guest network egress is enabled; do not treat the VM as a hostile-code security boundary. Do not record secrets or production data. Review artifacts before publication. Report vulnerabilities privately to the repository maintainer.
+
+OpenCode Browse controls a real browser profile: the agent may read page content, interact with tabs, and use existing logins/extensions. Use a dedicated browser profile for testing when possible. Do not expose private tabs, credentials, one-time codes, payments, or production data to an agent.
+
+Recording captures the selected Browse tab to a local file. Interactive Pi asks before starting capture. Review the MP4 and manifest before publication. Recording is evidence, not a security boundary or proof that the tested feature passed.
+
+The extension runs with Pi host permissions and delegates browser access to Browse. It does not create a VM or install software automatically. Report vulnerabilities privately to the repository maintainer.

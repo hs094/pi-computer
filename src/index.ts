@@ -1,14 +1,109 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
-import { readFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { join } from 'node:path';
-import { Session } from './core.mjs';
-export default function(pi: ExtensionAPI){
- let session: Session | undefined; let busy=false;
- const exclusive=async(fn:()=>Promise<any>)=>{if(busy)throw Error('Computer busy');busy=true;try{return await fn()}finally{busy=false}};
- const text=(s:string)=>({content:[{type:'text' as const,text:s}],details:{}});
- pi.registerCommand('computer',{description:'start, status, stop isolated desktop',handler:async(args,ctx)=>{try{await exclusive(async()=>{switch(args.trim()){case 'start':if(session)throw Error('Session already exists');if(!await ctx.ui.confirm('Start isolated VM?','Downloads Debian and installs desktop packages. Network egress is enabled.'))return;const candidate=new Session(join(ctx.cwd,'.pi','proof'));await candidate.start(await readFile(new URL('../guest/setup.sh',import.meta.url)),await readFile(new URL('../guest/worker.py',import.meta.url)));session=candidate;ctx.ui.notify('Desktop ready: '+session.id,'info');break;case 'stop':if(session){await session.stop();session=undefined;}break;default:ctx.ui.notify(session?.id??'No desktop','info')}})}catch(e){ctx.ui.notify(String(e),'error')}}});
- pi.registerTool({name:'computer',label:'Computer',description:'Control isolated Linux desktop with screenshot coordinates; use screenshot first. Never enter real credentials.',parameters:Type.Object({type:Type.Union(['screenshot','move','click','double_click','type','key','scroll','wait'].map(x=>Type.Literal(x))),x:Type.Optional(Type.Integer()),y:Type.Optional(Type.Integer()),text:Type.Optional(Type.String()),key:Type.Optional(Type.String()),amount:Type.Optional(Type.Integer()),ms:Type.Optional(Type.Integer())}),async execute(_id,a){return exclusive(async()=>{if(!session)throw Error('User must run /computer start');const b=await session.action(a);return {content:[{type:'image' as const,data:b.toString('base64'),mimeType:'image/png'}],details:{}}})}});
- pi.registerTool({name:'computer_record',label:'Record desktop',description:'Start or stop recording. Stop exports MP4 and evidence manifest locally. Ask user before recording sensitive data.',parameters:Type.Object({operation:Type.Union([Type.Literal('start'),Type.Literal('stop')])}),async execute(_id,a,_signal,_update,ctx){return exclusive(async()=>{if(!session)throw Error('No desktop');if(a.operation==='start'&&!await ctx.ui.confirm('Record desktop?','Video may contain sensitive information.'))return text('Recording declined');return text(await session.record(a.operation==='start'))})}});
- pi.on('session_shutdown',async()=>{if(session&&!busy){try{await session.stop()}catch{ /* manual cleanup documented */ }}});
+import { BROWSE_EXECUTE_TOOL, BROWSE_MCP_SERVER, RecordingSession, findBrowseBinary, makeBrowseCode } from './core.mjs';
+
+const execFileAsync = promisify(execFile);
+const text = (value: string) => ({content: [{type: 'text' as const, text: value}], details: {}});
+const failureText = (result: any) => result?.content?.filter((part: any) => part.type === 'text').map((part: any) => part.text).join('\n') || 'Browse tool call failed';
+
+export default function(pi: ExtensionAPI) {
+  let browseBinary: string | undefined;
+  let recording: RecordingSession | undefined;
+  let busy = false;
+
+  const exclusive = async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (busy) throw new Error('A computer operation is already running');
+    busy = true;
+    try { return await fn(); } finally { busy = false; }
+  };
+
+  pi.on('session_start', async () => {
+    browseBinary = await findBrowseBinary();
+    if (browseBinary) {
+      pi.registerMcpServer(BROWSE_MCP_SERVER, {
+        command: browseBinary,
+        args: ['mcp'],
+        cwd: process.cwd(),
+        exposure: 'direct',
+        timeout: 30000,
+        description: 'OpenCode Browse browser control and tab recording',
+      });
+    }
+  });
+
+  pi.registerCommand('computer', {
+    description: 'check Browse browser connection',
+    handler: async (args, ctx) => {
+      const command = args.trim().toLowerCase();
+      if (command && command !== 'status') {
+        ctx.ui.notify('Use Browse MCP tools for browser control and computer_record to create PR evidence.', 'info');
+        return;
+      }
+      browseBinary ??= await findBrowseBinary();
+      if (!browseBinary) {
+        ctx.ui.notify('OpenCode Browse is not installed. Install it with: curl -fsSL https://opencode.ai/browse/install | bash', 'error');
+        return;
+      }
+      try {
+        const {stdout} = await execFileAsync(browseBinary, ['status', '--json'], {timeout: 10000, maxBuffer: 1024 * 1024});
+        const status = JSON.parse(stdout);
+        const connected = status.connected === true;
+        ctx.ui.notify(connected ? 'Browse connected; browser tools are available.' : String(status.nextStep || 'Browse is installed but no browser is connected.'), connected ? 'info' : 'warning');
+      } catch (error) {
+        ctx.ui.notify('Browse status failed: ' + String(error), 'error');
+      }
+    },
+  });
+
+  pi.registerTool({
+    name: 'computer_record',
+    label: 'Record browser evidence',
+    description: 'Record a selected Browse tab to MP4 evidence under .pi/proof. Pass the tab id from Browse navigate/tabs. Use start before feature testing, then stop after verifying behavior. Recording captures the browser tab; never record sensitive content without user approval.',
+    parameters: Type.Object({
+      operation: Type.Union([Type.Literal('start'), Type.Literal('stop'), Type.Literal('status')]),
+      tab: Type.Optional(Type.Union([Type.String(), Type.Integer()])),
+    }),
+    async execute(_id, args, signal, _onUpdate, ctx) {
+      return exclusive(async () => {
+        if (!ctx.tools.some(tool => tool.name === BROWSE_EXECUTE_TOOL)) {
+          throw new Error('Browse MCP is unavailable. Install Browse and reload Pi; see /computer status.');
+        }
+        const invoke = async (tool: string, input: Record<string, unknown>) => {
+          const result = await ctx.executeTool(BROWSE_EXECUTE_TOOL, {code: makeBrowseCode(tool, input)}, {signal});
+          if (result.isError) throw new Error(failureText(result));
+          return result;
+        };
+        switch (args.operation) {
+          case 'start': {
+            if (recording) throw new Error('A recording is already active in this Pi session');
+            if (ctx.hasUI && !await ctx.ui.confirm('Record this browser tab?', 'The active Browse tab will be recorded to a local MP4. Verify that it contains no sensitive information.')) {
+              return text('Recording cancelled.');
+            }
+            const candidate = new RecordingSession(join(ctx.cwd, '.pi', 'proof'), invoke);
+            if (args.tab === undefined) throw new Error('Pass the Browse tab id returned by browse.navigate or browse.tabs.');
+            const result = await candidate.start(args.tab);
+            recording = candidate;
+            return text(JSON.stringify(result));
+          }
+          case 'status':
+            if (!recording) throw new Error('No recording is active in this Pi session');
+            return text(JSON.stringify(await recording.status()));
+          case 'stop': {
+            if (!recording) throw new Error('No recording is active in this Pi session');
+            const result = await recording.stop();
+            recording = undefined;
+            return text(JSON.stringify(result));
+          }
+        }
+      });
+    },
+  });
+
+  pi.on('session_shutdown', async () => {
+    // Browse owns the recorder process; do not silently finalize a user-requested evidence recording.
+    if (recording) console.warn('Pi computer: Browse recording still active; stop it before closing the session.');
+  });
 }

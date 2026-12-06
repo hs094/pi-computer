@@ -1,42 +1,35 @@
-# pi-computer (experimental 0.2.0)
+# pi-computer (experimental)
 
-A Pi extension for screenshot-driven interaction with a disposable Linux desktop on macOS. Uses SmolVM as the sole microVM runtime. The provider class is replaceable. No extra model credentials are required.
+Pi extension that uses [OpenCode Browse](https://opencode.ai/product/browse) for agent-directed browser testing and PR evidence. It does not boot Debian, SmolVM, or a separate desktop. Browse gives the agent browser tools over your connected Chromium-family browser; its `snapshot` tool provides semantic page structure and element references, with screenshots available for visual inspection. The agent decides what to inspect and do.
 
-## Install
+## Setup
 
-Requires macOS 13+, Node 22+, a recent Pi and SmolVM and host FFmpeg. Install with `brew install smol-machines/tap/smolvm ffmpeg`. Clone this repository, then run `pi -e ./src/index.ts` for a trial, or `pi install "$PWD"` for persistent installation. The package uses the current Pi host-provided TypeBox and extension API imports. No npm publication has been performed.
+1. Install Browse: `curl -fsSL https://opencode.ai/browse/install | bash`.
+2. Run `browse install --agent none`, add the Browse extension to Chrome/Chromium and complete pairing. MP4 export requires `ffmpeg` on the host (Browse uses it for H.264 encoding).
+3. Restart Pi. This extension registers the Browse stdio MCP server automatically when it finds `browse` in PATH or `~/.local/bin/browse`. Override detection with `PI_COMPUTER_BROWSE_BIN=/absolute/path/to/browse`.
+4. Run `/computer status`. It should report a connected browser.
 
-## Use
+If Browse is missing, install it before starting Pi. The extension does not run installers or download browser software.
 
-1. Run `/computer start` and approve provisioning. Without a prebuilt image, first boot downloads Debian and installs Chromium, Xvfb, Fluxbox, xdotool and FFmpeg.
-2. Ask Pi to use the computer tool to take a screenshot, navigate Chromium using Ctrl+l, type a test URL and press Return. Coordinates are 1280x720. Actions return PNG screenshots.
-3. Ask Pi to start computer_record, approve recording, perform the walkthrough and stop recording.
-4. Find demo.mp4 and manifest.json in .pi/proof/pic-<uuid>/. Review before sharing. Run /computer stop to delete the VM.
+## Agent-directed feature testing
 
-The guest has no host filesystem mounts. Use a reachable staging URL with synthetic data. Host-local application forwarding is deliberately not configured. The VM has outbound network access; this is not an egress firewall. Do not use production credentials. Pi itself retains its usual host permissions.
+Use Browse MCP tools to navigate, inspect snapshots/screenshots, and interact with the feature. Browse controls the real browser through semantic refs, selectors, or points; it is not a recorded fixed-coordinate script. Use a dedicated browser profile/tab for PR evidence when possible. Browse may access tabs, logins, and page contents from its connected browser.
 
-## Evidence in PRs
+## Recording PR evidence
 
-The MP4 is H.264 with a visible pointer, normalized resolution and fast-start metadata. Automatic zoom, click rings and idle compression are not implemented. The manifest records action types, coordinates, timestamps and the SHA-256 of the video, not typed text. It is not signed or independently attested. Visual evidence is not a substitute for automated assertions. Run your project's tests separately.
+Open a clean Browse tab (for example, `browse.tabs({action: "new", url: "about:blank"})`) and keep its returned tab id. Call `computer_record` with `operation: "start"` and that `tab` before navigating to the feature. Use Browse snapshots/refs to test it, then call `computer_record` with `operation: "stop"` after verifying behavior. Start asks for confirmation in interactive Pi. Browse records the active session tab directly to MP4. The plugin verifies the MP4 container, computes SHA-256, and writes a manifest:
 
-Review the video and attach it using GitHub's PR editor, or upload it as an approved CI artifact and link the artifact in the PR. Automatic publication is not implemented. Add .pi/proof/ to your project's gitignore.
+```
+.pi/proof/<session-id>/demo.mp4
+.pi/proof/<session-id>/manifest.json
+```
 
-## Architecture
+The manifest records times, file size, and hash. Add `.pi/proof/` to the project `.gitignore` if you do not intend to commit recordings. It does not claim the feature passed; review the video and run the project's assertions independently before attaching it to a PR. The Browse recorder has a five-minute maximum by default in this extension.
 
-src/index.ts: Pi commands and screenshot tools. src/core.mjs: process runner, validation, provider and session lifecycle. guest/setup.sh: guest provisioning. guest/worker.py: X11 actions and recording. The provider contract is start(), guest(argv, options) -> Buffer, stop(). Ordinary Pi tools emulate native desktop actions; provider-specific model wire protocols are not implemented.
+## Safety and cleanup
 
-## Tests
+Do not record credentials, private tabs, one-time codes, payment details, or other sensitive content without explicit user approval. Stop recording after the test. If Pi closes while recording, use Browse's recording tool to stop or cancel it.
 
-npm test runs mocked unit tests without Pi or a VM. npm run test:integration provisions a real VM, checks screenshot and MP4 headers, and deletes the VM. Run only on a supported SmolVM host; it downloads packages and consumes disk space. This integration test and actual Pi loading were not executed in the authoring environment. CI runs unit tests and Python syntax checks only.
+## Development
 
-## Recovery
-
-If provisioning or cleanup fails, inspect smolvm machine ls and run smolvm machine stop --name <pic-id> followed by smolvm machine delete --name <pic-id> for the affected instance only. If recording export fails, raw video remains in the guest until deletion. Recording transfer is limited to 128 MiB; keep demos short. Session shutdown cleanup is best effort. No automatic recovery across Pi restarts.
-
-## Prebuilt desktop
-
-Build guest/Dockerfile for your host architecture with an OCI builder, export it as an image tar or push it to a trusted registry, then set PI_COMPUTER_IMAGE to the image reference or absolute tar path. Alternatively set PI_COMPUTER_PACK to a prebuilt .smolmachine artifact. The default Debian fallback provisions packages each session. Host FFmpeg produces the final MP4; raw MP4 is retained. Live branching is not implemented. The SmolVM backend has only mocked tests; CLI transport and desktop startup need real-host validation.
-
-## Roadmap
-
-Provider-native protocol adapter, recording effects, live preview, assertions, reviewed artifact publishing and real Mac CI. Contributions welcome. MIT licensed.
+`npm test` runs unit tests without a browser. `npm run test:e2e` loads the plugin in Pi, then uses a connected Browse extension to navigate to a local feature fixture, click a semantic snapshot ref, assert the updated DOM, record MP4, and verify the manifest. It requires a connected Browse extension, `ffmpeg`, and must not be run on untrusted pages.

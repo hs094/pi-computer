@@ -1,1 +1,14 @@
-{"name":"pi-computer","version":"0.2.0","type":"module","license":"MIT","keywords":["pi-package","computer-use"],"pi":{"extensions":["./src/index.ts"]},"peerDependencies":{"@earendil-works/pi-coding-agent":"*","typebox":"*"},"scripts":{"test":"node --test test/*.test.mjs","test:integration":"bash test/integration.sh"},"files":["src","guest","README.md","LICENSE","SECURITY.md","test"]}
+{
+  "name": "pi-computer",
+  "version": "0.3.0",
+  "type": "module",
+  "license": "MIT",
+  "keywords": ["pi-package", "computer-use", "browser-testing"],
+  "pi": { "extensions": ["./src/index.ts"] },
+  "peerDependencies": { "@earendil-works/pi-coding-agent": "*", "typebox": "*" },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "test:e2e": "bash test/e2e.sh"
+  },
+  "files": ["src", "README.md", "LICENSE", "SECURITY.md", "test"]
+}

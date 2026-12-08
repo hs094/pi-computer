@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp, readFile, access, chmod, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {BROWSE_EXECUTE_TOOL, findBrowseBinary, makeBrowseCode, RecordingSession} from '../src/core.mjs';
+import {BROWSE_EXECUTE_TOOL, findBrowseBinary, makeBrowseCode, makeSecretFillCode, RecordingSession} from '../src/core.mjs';
 
 test('resolves Browse binary from explicit plugin setting', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pic-browse-bin-'));
@@ -20,6 +20,15 @@ test('Browse execution code only allows documented tool names and safely seriali
   assert.equal(BROWSE_EXECUTE_TOOL, 'mcp__pi_computer_browse__execute');
   assert.equal(makeBrowseCode('navigate', {url: 'https://example.test/a"; throw 1;//'}), 'return await browse.navigate({"url":"https://example.test/a\\"; throw 1;//"});');
   assert.throws(() => makeBrowseCode('arbitrary', {}), /Unsupported Browse operation/);
+});
+
+test('secret fill code serializes a sequence of field selectors and values as string literals', () => {
+  const fields = [
+    {selector: 'input[name="username"]', value: 'user\"name'},
+    {selector: 'input[type="password"]', value: 's3cr"et\\value; throw 1;//'},
+  ];
+  const code = makeSecretFillCode(fields);
+  assert.equal(code, fields.map(({selector, value}) => `await page.locator(${JSON.stringify(selector)}).fill(${JSON.stringify(value)});`).join(' ') + ` return 'Credential fields filled; not submitted.';`);
 });
 
 test('recording delegates to Browse and writes verified MP4 manifest', async () => {

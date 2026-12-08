@@ -6,6 +6,13 @@ import {join, resolve} from 'node:path';
 
 export const BROWSE_MCP_SERVER = 'pi-computer-browse';
 export const BROWSE_EXECUTE_TOOL = 'mcp__pi_computer_browse__execute';
+
+// Keep secret values out of model-visible tool arguments and results. This code is
+// sent only by the extension to Browse after the local user prompt completes.
+export function makeSecretFillCode(fields) {
+  const fills = fields.map(({selector, value}) => `await page.locator(${JSON.stringify(selector)}).fill(${JSON.stringify(value)});`).join(' ');
+  return `${fills} return 'Credential fields filled; not submitted.';`;
+}
 const SAFE_TOOL = new Set(['recording', 'status', 'tabs', 'navigate', 'snapshot', 'click', 'fill', 'type', 'press', 'select', 'hover', 'drag', 'scroll', 'wait_for', 'screenshot', 'screenshot_diff', 'network', 'console', 'handoff', 'demonstrate']);
 
 export async function findBrowseBinary(env = process.env, home = homedir()) {

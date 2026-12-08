@@ -15,6 +15,12 @@ If Browse is missing, install it before starting Pi. The extension does not run 
 
 Use Browse MCP tools to navigate, inspect snapshots/screenshots, and interact with the feature. Browse controls the real browser through semantic refs, selectors, or points; it is not a recorded fixed-coordinate script. Use a dedicated browser profile/tab for PR evidence when possible. Browse may access tabs, logins, and page contents from its connected browser.
 
+## Entering browser secrets
+
+The `computer_secret_fill` tool opens a local Pi TUI form that prompts for one named field at a time, masks each value, then fills the specified fields in a Browse tab. Values are excluded from model-visible tool arguments and results, never printed by the extension, and are not submitted automatically. Values are cleared from the prompt when submitted or canceled. The tool refuses to run while browser recording is active.
+
+This is not end-to-end secret isolation: the Pi extension, Browse bridge, and browser automation runtime must handle the value to fill the field. Use only with a trusted local browser session, and do not use on untrusted pages.
+
 ## Recording PR evidence
 
 Open a clean Browse tab (for example, `browse.tabs({action: "new", url: "about:blank"})`) and keep its returned tab id. Call `computer_record` with `operation: "start"` and that `tab` before navigating to the feature. Use Browse snapshots/refs to test it, then call `computer_record` with `operation: "stop"` after verifying behavior. Start asks for confirmation in interactive Pi. Browse records the active session tab directly to MP4. The plugin verifies the MP4 container, computes SHA-256, and writes a manifest:
